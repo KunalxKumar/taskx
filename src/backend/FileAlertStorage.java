@@ -1,55 +1,136 @@
 package backend;
 
 import model.Alert;
-import java.io.*;
+import util.AppLogger;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
+/**
+ * Thread-safe, file-backed implementation of {@link AlertStorage}.
+ *
+ * <p><strong>Storage format (Phase 1):</strong> Plaintext UTF-8 pipe-delimited lines
+ * ({@code timestamp|severity|sourceIP|type|message}) written to {@code data/alerts.log}.
+ * Alerts are <em>not</em> encrypted in Phase 1. The legacy 0-byte {@code data/alerts.enc}
+ * file in the repository is an unused placeholder; real AES-GCM encryption is planned for Phase 2.
+ */
 public class FileAlertStorage implements AlertStorage {
-    private static final String FILE_PATH = "data/alerts.log";
+    private static final Logger LOGGER = AppLogger.getLogger(FileAlertStorage.class);
+    private static final Path DEFAULT_FILE_PATH = Paths.get("data", "alerts.log");
+
+    private final Path filePath;
+    private final Object lock = new Object();
 
     public FileAlertStorage() {
-        // Ensure data directory exists
-        File dataDir = new File("data");
-        if (!dataDir.exists()) {
-            dataDir.mkdirs();
+        this(DEFAULT_FILE_PATH);
+    }
+
+    public FileAlertStorage(Path filePath) {
+        this.filePath = Objects.requireNonNull(filePath, "filePath must not be null");
+        ensureParentDirectory();
+    }
+
+    public Path getFilePath() {
+        return filePath;
+    }
+
+    private void ensureParentDirectory() {
+        Path parent = filePath.toAbsolutePath().getParent();
+        if (parent == null) {
+            return;
+        }
+        try {
+            Files.createDirectories(parent);
+        } catch (IOException e) {
+            LOGGER.log(Level.SEVERE, "Failed to create alert storage directory: " + parent, e);
         }
     }
 
     @Override
-    public synchronized void save(Alert alert) {
-        try (PrintWriter out = new PrintWriter(new BufferedWriter(new FileWriter(FILE_PATH, true)))) {
-            out.println(alert.toLogLine());
-        } catch (IOException e) {
-            System.err.println("Error saving alert: " + e.getMessage());
+    public void save(Alert alert) {
+        if (alert == null) {
+            LOGGER.warning("Ignored attempt to save a null alert.");
+            return;
+        }
+        synchronized (lock) {
+            ensureParentDirectory();
+            try (BufferedWriter writer = Files.newBufferedWriter(
+                    filePath,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.APPEND);
+                 PrintWriter out = new PrintWriter(writer)) {
+                out.println(alert.toLogLine());
+            } catch (IOException e) {
+                LOGGER.log(Level.SEVERE, "Error saving alert to " + filePath, e);
+                throw new UncheckedStorageException("Failed to save alert to " + filePath, e);
+            }
         }
     }
 
     @Override
     public List<Alert> loadAll() {
-        List<Alert> alerts = new ArrayList<>();
-        File file = new File(FILE_PATH);
-        if (!file.exists()) return alerts;
-
-        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                Alert alert = Alert.fromLogLine(line);
-                if (alert != null) {
-                    alerts.add(alert);
-                }
+        synchronized (lock) {
+            List<Alert> alerts = new ArrayList<>();
+            if (!Files.exists(filePath)) {
+                return alerts;
             }
-        } catch (IOException e) {
-            System.err.println("Error loading alerts: " + e.getMessage());
+            int lineNumber = 0;
+            try (BufferedReader reader = Files.newBufferedReader(filePath, StandardCharsets.UTF_8)) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    lineNumber++;
+                    if (line.isBlank()) {
+                        continue;
+                    }
+                    Alert alert = Alert.fromLogLine(line);
+                    if (alert != null) {
+                        alerts.add(alert);
+                    } else {
+                        LOGGER.log(Level.WARNING,
+                            "Skipping malformed alert record at line {0} in {1}",
+                            new Object[]{lineNumber, filePath});
+                    }
+                }
+            } catch (IOException e) {
+                LOGGER.log(Level.SEVERE, "Error loading alerts from " + filePath, e);
+                throw new UncheckedStorageException("Failed to load alerts from " + filePath, e);
+            }
+            return alerts;
         }
-        return alerts;
     }
 
     @Override
     public void clear() {
-        File file = new File(FILE_PATH);
-        if (file.exists()) {
-            file.delete();
+        synchronized (lock) {
+            try {
+                Files.deleteIfExists(filePath);
+            } catch (IOException e) {
+                LOGGER.log(Level.SEVERE, "Error clearing alert storage at " + filePath, e);
+                throw new UncheckedStorageException("Failed to clear alerts at " + filePath, e);
+            }
+        }
+    }
+
+    /**
+     * Runtime exception thrown when an underlying alert persistence operation fails.
+     */
+    public static class UncheckedStorageException extends RuntimeException {
+        public UncheckedStorageException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 }

@@ -1,47 +1,55 @@
 # TaskX — Java Cyber Security Suite
 
-Desktop security monitoring and Windows process-management application built in **Java Swing / AWT**, combining an Intrusion Detection System (IDS) engine, an encrypted alert viewer, and a live Windows process manager.
+Desktop security monitoring and Windows process-management application built in **Java Swing / AWT**, combining a deterministic rule-based Intrusion Detection System (IDS) engine (currently running in **demonstration mode** via `SimulatedEventSource`), a thread-safe alert viewer, and a Windows process manager.
 
-![Java](https://img.shields.io/badge/Java-JDK%208%2B-ED8B00)
+![Java](https://img.shields.io/badge/Java-21%20LTS-ED8B00)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6)
-![GUI](https://img.shields.io/badge/GUI-Java%20Swing-5382A1)
+![Build](https://img.shields.io/badge/Build-Maven%20%2B%20JUnit%205-C71A36)
+
+---
+
+## Current Status (Phase 1 — Foundation & Correctness)
+
+- **Event Collection:** Runs in **demonstration mode** (`SimulatedEventSource` behind the `EventSource` interface). Real Windows Event Log / OS telemetry is planned for Phase 3.
+- **Detection Rules:** Deterministic rule evaluation via `DetectionRule` and `DefaultDetectionRules` (zero random alert dropping).
+- **Alert Storage Format:** **Plaintext UTF-8** pipe-delimited lines (`timestamp|severity|sourceIP|type|message`) stored in `data/alerts.log` with thread-safe locking across `save()`, `loadAll()`, and `clear()`.
+  > **Important:** Alerts are **not encrypted** in Phase 1. The legacy `data/alerts.enc` file in the repository is a 0-byte unused placeholder. Real AES-GCM encryption is planned for Phase 2.
+- **Process Killer:** Manual termination only — processes are never automatically killed.
 
 ---
 
 ## Core Modules
 
-- **Intrusion Detection System (`EventCollector.java`, `Analyzer.java`):** Concurrent background monitoring pipeline (`LinkedBlockingQueue`) that collects system events, analyzes them for suspicious patterns, and logs alerts.
-- **Event Viewer (`EventViewerGUI.java`, `AlertStorage.java`, `FileAlertStorage.java`):** Interactive Swing table view for inspecting recorded alerts backed by encrypted local storage (`data/alerts.enc`, `data/logs.csv`).
-- **Windows Process Killer (`ProcessKillerGUI.java`):** Real-time Windows process monitor displaying running processes and memory usage with manual termination controls.
+- **Event Pipeline (`EventSource`, `SimulatedEventSource`, `EventCollector`):** Producer thread reading from a pluggable `EventSource` into a `BlockingQueue<Event>` with clean shutdown support.
+- **Rule Analyzer (`DetectionRule`, `DefaultDetectionRules`, `Analyzer`):** Consumer thread evaluating events deterministically and logging structured output via `AppLogger` (`java.util.logging`).
+- **Alert Storage (`AlertStorage`, `FileAlertStorage`):** Synchronized persistence layer that skips malformed records with warnings and throws `UncheckedStorageException` on I/O failures.
+- **Swing UI (`MainDashboard`, `EventViewerGUI`, `ProcessKillerGUI`):** Launches and views alerts/processes; background collector/analyzer threads stop cleanly when the dashboard closes.
 
 ---
 
-## Prerequisites
+## Build & Test
 
-- **Java Development Kit (JDK):** Version 8 or higher
-- **Operating System:** Windows (required for the Process Killer module)
-
----
-
-## Build & Run
-
+### With Maven (Java 21 LTS + JUnit 5)
 ```bash
 git clone https://github.com/KunalxKumar/taskx.git
 cd taskx
+
+mvn -B test
 ```
 
+### Without Maven (Compile & Run Locally)
 **Windows PowerShell:**
 ```powershell
 mkdir bin -Force
-javac -d bin (Get-ChildItem -Recurse -Filter *.java src).FullName
+javac --release 21 -d bin (Get-ChildItem -Recurse -Filter *.java src).FullName
 java -cp bin Main
 ```
 
-**Git Bash / Linux / macOS (for compilation):**
+**Git Bash / Linux / macOS:**
 ```bash
 mkdir -p bin
 find src -name "*.java" > sources.txt
-javac -d bin @sources.txt
+javac --release 21 -d bin @sources.txt
 java -cp bin Main
 ```
 
@@ -51,20 +59,29 @@ java -cp bin Main
 
 ```text
 taskx/
+├── .github/workflows/ci.yml            # GitHub Actions CI (Java 21 + mvn test)
+├── pom.xml                             # Minimal Maven build (Java 21, JUnit 5)
 ├── src/
 │   ├── Main.java                       # Application entry point
-│   ├── gui/
-│   │   ├── MainDashboard.java          # Primary navigation dashboard
-│   │   ├── EventViewerGUI.java         # Security alert table & inspector
-│   │   └── ProcessKillerGUI.java       # Windows process monitor & terminator
 │   ├── backend/
-│   │   ├── EventCollector.java         # Background event collector
-│   │   ├── Analyzer.java               # Rule/pattern anomaly analyzer
 │   │   ├── AlertStorage.java           # Storage interface
-│   │   └── FileAlertStorage.java       # Encrypted file persistence
+│   │   ├── FileAlertStorage.java       # Thread-safe plaintext storage (data/alerts.log)
+│   │   ├── DetectionRule.java          # Deterministic rule interface
+│   │   ├── DefaultDetectionRules.java  # Baseline rule set
+│   │   ├── Analyzer.java               # Rule-based event analyzer
+│   │   ├── EventSource.java            # Pluggable telemetry interface
+│   │   ├── SimulatedEventSource.java   # Demo synthetic event source
+│   │   └── EventCollector.java         # Event collector worker
+│   ├── gui/
+│   │   ├── MainDashboard.java          # Primary dashboard + IDS thread lifecycle
+│   │   ├── EventViewerGUI.java         # Alert table & inspector
+│   │   └── ProcessKillerGUI.java       # Manual Windows process manager
 │   ├── model/                          # Event, Alert, ProcessInfo & table models
-│   └── util/                           # Swing document listener utility
+│   └── util/
+│       ├── AppLogger.java              # Structured java.util.logging helper
+│       └── SimpleDocumentListener.java # Swing search filter helper
+├── test/backend/                       # JUnit 5 tests (rules, storage, lifecycle)
 └── data/
-    ├── alerts.enc                      # Encrypted alert store
-    └── logs.csv                        # Sample event logs
+    ├── alerts.enc                      # Legacy 0-byte unused placeholder (not encrypted)
+    └── logs.csv                        # Legacy 0-byte placeholder
 ```

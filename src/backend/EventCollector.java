@@ -1,55 +1,68 @@
 package backend;
 
 import model.Event;
-import java.util.Random;
+import util.AppLogger;
+
+import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
+/**
+ * Collects events from an {@link EventSource} and publishes them to a {@link BlockingQueue}.
+ */
 public class EventCollector implements Runnable {
-    private final BlockingQueue<Event> queue;
-    private final Random random = new Random();
+    private static final Logger LOGGER = AppLogger.getLogger(EventCollector.class);
 
+    private final BlockingQueue<Event> queue;
+    private final EventSource eventSource;
+    private final AtomicBoolean running = new AtomicBoolean(true);
+
+    /**
+     * Demonstration-mode constructor backed by {@link SimulatedEventSource}.
+     */
     public EventCollector(BlockingQueue<Event> queue) {
-        this.queue = queue;
+        this(queue, new SimulatedEventSource());
+    }
+
+    public EventCollector(BlockingQueue<Event> queue, EventSource eventSource) {
+        this.queue = Objects.requireNonNull(queue, "queue must not be null");
+        this.eventSource = Objects.requireNonNull(eventSource, "eventSource must not be null");
+    }
+
+    public void stop() {
+        running.set(false);
+    }
+
+    public boolean isRunning() {
+        return running.get();
     }
 
     @Override
     public void run() {
-        System.out.println("Event Collector started.");
-        String[] eventTypes = {"LOGIN_ATTEMPT", "FILE_ACCESS", "NETWORK_CONNECTION", "PROCESS_START"};
-        String[] ips = {"192.168.1.10", "10.0.0.5", "172.16.0.2", "8.8.8.8"};
-
-        while (!Thread.currentThread().isInterrupted()) {
-            try {
-                // Simulate event arrival
-                Thread.sleep(2000 + random.nextInt(3000));
-
-                String type = eventTypes[random.nextInt(eventTypes.length)];
-                String ip = ips[random.nextInt(ips.length)];
-                String description = generateDescription(type);
-
-                Event event = new Event(type, description, ip);
+        LOGGER.info("EventCollector started using " + eventSource.getClass().getSimpleName() + ".");
+        try {
+            while (running.get() && !Thread.currentThread().isInterrupted()) {
+                Event event = eventSource.nextEvent();
+                if (event == null) {
+                    continue;
+                }
                 queue.put(event);
-                System.out.println("Collected: " + event);
-
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
+                LOGGER.log(Level.FINE, "Collected event: {0}", event);
             }
-        }
-    }
-
-    private String generateDescription(String type) {
-        switch (type) {
-            case "LOGIN_ATTEMPT":
-                return random.nextBoolean() ? "Successful login for user admin" : "Failed login attempt for user root";
-            case "FILE_ACCESS":
-                return "Accessed /etc/shadow";
-            case "NETWORK_CONNECTION":
-                return "Connection established to port 443";
-            case "PROCESS_START":
-                return "Started process: " + (random.nextBoolean() ? "cmd.exe" : "powershell.exe");
-            default:
-                return "Generic system event";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.SEVERE, "EventCollector encountered an unexpected error", e);
+        } finally {
+            running.set(false);
+            try {
+                eventSource.close();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Failed to close EventSource cleanly", e);
+            }
+            LOGGER.info("EventCollector stopped.");
         }
     }
 }
