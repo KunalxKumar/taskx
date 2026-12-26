@@ -1,13 +1,25 @@
 package gui;
 
+import backend.AlertStorage;
+import backend.Analyzer;
+import backend.EventCollector;
+import backend.FileAlertStorage;
+import util.AppLogger;
+
 import javax.swing.*;
 import java.awt.*;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
-import backend.*;
+import java.util.logging.Logger;
 
 public class MainDashboard extends JFrame {
+    private static final Logger LOGGER = AppLogger.getLogger(MainDashboard.class);
+
     private final AlertStorage storage = new FileAlertStorage();
+    private EventCollector collector;
+    private Analyzer analyzer;
+    private Thread collectorThread;
+    private Thread analyzerThread;
 
     public MainDashboard() {
         setTitle("Cyber Security Suite");
@@ -47,7 +59,7 @@ public class MainDashboard extends JFrame {
         btn.setCursor(new Cursor(Cursor.HAND_CURSOR));
 
         btn.addMouseListener(new java.awt.event.MouseAdapter() {
-            Color originalColor = bgColor;
+            final Color originalColor = bgColor;
 
             @Override
             public void mouseEntered(java.awt.event.MouseEvent e) {
@@ -67,18 +79,57 @@ public class MainDashboard extends JFrame {
         return btn;
     }
 
-    private void startIDS() {
+    private synchronized void startIDS() {
+        if (collectorThread != null && collectorThread.isAlive()) {
+            JOptionPane.showMessageDialog(
+                this,
+                "Intrusion Detection Engine is already running (demonstration mode).",
+                "IDS Active",
+                JOptionPane.INFORMATION_MESSAGE
+            );
+            return;
+        }
+
         BlockingQueue<model.Event> queue = new LinkedBlockingQueue<>();
-        new Thread(new EventCollector(queue)).start();
-        new Thread(new Analyzer(queue, storage)).start();
+        collector = new EventCollector(queue);
+        analyzer = new Analyzer(queue, storage);
+        collectorThread = new Thread(collector, "taskx-event-collector");
+        analyzerThread = new Thread(analyzer, "taskx-analyzer");
+        collectorThread.setDaemon(true);
+        analyzerThread.setDaemon(true);
+        collectorThread.start();
+        analyzerThread.start();
+        LOGGER.info("IDS background threads started in demonstration mode.");
+
         JOptionPane.showMessageDialog(
             this,
-            "Intrusion Detection Engine started in background.\n" +
-            "Monitoring events in real-time.\n" +
+            "Intrusion Detection Engine started in background (demonstration mode).\n" +
+            "Simulated events are written as plaintext to data/alerts.log.\n" +
             "Check Event Viewer for alerts.",
             "IDS Started",
             JOptionPane.INFORMATION_MESSAGE
         );
+    }
+
+    private synchronized void stopIDS() {
+        if (collector != null) {
+            collector.stop();
+        }
+        if (analyzer != null) {
+            analyzer.stop();
+        }
+        if (collectorThread != null) {
+            collectorThread.interrupt();
+        }
+        if (analyzerThread != null) {
+            analyzerThread.interrupt();
+        }
+    }
+
+    @Override
+    public void dispose() {
+        stopIDS();
+        super.dispose();
     }
 
     public static void main(String[] args) {
